@@ -1,0 +1,32 @@
+bridge.mjs
+  h_b219ba78af665c 1,31-42,155-169,309-333,422-426,752-755,1071,1094,1117,1135,1166
+config.example.json
+  h_b219ba78af665c 17
+config.mjs
+  h_b219ba78af665c 32,41-42,132
+docs/operations.md
+  h_b219ba78af665c 78-87
+fixtures/offline-loader.mjs
+  h_b219ba78af665c 19-24
+managed-websocket.mjs
+  h_b219ba78af665c 1-26
+package.json
+  h_b219ba78af665c 15,24
+start.mjs
+  h_b219ba78af665c 94
+test/config-policy.test.mjs
+  h_b219ba78af665c 15-17
+test/receipt-persistence.test.mjs
+  h_b219ba78af665c 1-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "18aa37ab05a8e57a3917ba45bbca7f3a1f6d0573",
+  "prompts": {},
+  "humans": {
+    "h_b219ba78af665c": {
+      "author": "gaoshun12 <gaoshun12@jd.com>"
+    }
+  }
+}
