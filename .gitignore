@@ -1,0 +1,23 @@
+node_modules/
+/.tools/
+*.tgz
+.env
+.env.*
+config.json
+# 项目根目录的本机密钥配置
+/config.json
+config.*.json
+!config.example.json
+*.local.*
+profiles/
+state/
+runtime/
+logs/
+*.log
+*.db
+*.db-*
+*.sqlite*
+launch.lock
+callback-status
+.callback-status-*
+.DS_Store

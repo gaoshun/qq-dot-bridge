@@ -1,0 +1,29 @@
+{
+  "name": "qq-dot-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bridge a Tencent QQ bot to a GPT Dot through a private OpenAI Secure MCP Tunnel.",
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "bridge.mjs",
+    "config.mjs",
+    "policy.mjs",
+    "group-schedule.mjs",
+    "start.mjs",
+    "config.example.json",
+    "README.md",
+    "SECURITY.md",
+    "docs/operations.md"
+  ],
+  "scripts": {
+    "start": "node start.mjs",
+    "check": "node --check bridge.mjs && node --check config.mjs && node --check policy.mjs && node --check group-schedule.mjs && node --check start.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-nodejs": "1.1.0"
+  }
+}

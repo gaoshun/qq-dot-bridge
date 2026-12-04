@@ -1,0 +1,24 @@
+{
+  "qq": {
+    "appId": "000000",
+    "appSecret": "REPLACE_WITH_QQ_APP_SECRET"
+  },
+  "openai": {
+    "tunnelId": "tunnel_00000000000000000000000000000000",
+    "apiKey": "REPLACE_WITH_RESTRICTED_OPENAI_TUNNEL_KEY"
+  },
+  "groups": {
+    "discover": false,
+    "allowScheduledTasks": false,
+    "scheduledBackend": "local",
+    "rules": {}
+  },
+  "publicTasks": false,
+  "publicTaskLimits": {
+    "maxPerMinute": 12,
+    "maxActiveReceipts": 30
+  },
+  "trustedQQ": {
+    "allowlist": []
+  }
+}
