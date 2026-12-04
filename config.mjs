@@ -29,6 +29,7 @@ export function validateConfig(c) {
       "groups",
       "trustedQQ",
       "publicTasks",
+      "managedNetwork",
       "publicTaskLimits",
       "stateDir",
       "tunnelClient",
@@ -37,6 +38,8 @@ export function validateConfig(c) {
     fail("根对象");
   if (c.publicTasks !== undefined && typeof c.publicTasks !== "boolean")
     fail("publicTasks");
+  if (c.managedNetwork !== undefined && typeof c.managedNetwork !== "boolean")
+    fail("managedNetwork");
   const limits = c.publicTaskLimits === undefined ? {} : c.publicTaskLimits;
   if (
     !keys(limits, ["maxPerMinute", "maxActiveReceipts"]) ||
@@ -126,6 +129,7 @@ export function validateConfig(c) {
   return {
     ...c,
     publicTasks: c.publicTasks ?? false,
+    managedNetwork: c.managedNetwork ?? false,
     publicTaskLimits: { maxPerMinute: 12, maxActiveReceipts: 30, ...limits },
     stateDir: c.stateDir ?? defaultState,
     groups: { ...g, discover: g.discover ?? false, rules, scheduledBackend: g.scheduledBackend ?? "local", allowScheduledTasks: g.allowScheduledTasks ?? false },

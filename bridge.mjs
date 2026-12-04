@@ -1,4 +1,4 @@
-import { QQBot } from "@tencent-connect/qqbot-nodejs";
+import { registerHooks } from "node:module";
 import {
   createHash,
   createHmac,
@@ -28,6 +28,18 @@ import path from "node:path";
 
 process.umask(0o077);
 const cfg = readConfig(process.env.QQ_DOT_CONFIG);
+if (cfg.managedNetwork) {
+  const gatewayModule = "/@tencent-connect/qqbot-nodejs/dist/protocol/gateway/gateway-connection.js";
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "ws" && context.parentURL?.endsWith(gatewayModule)) {
+        return { url: new URL("./managed-websocket.mjs", import.meta.url).href, shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+  });
+}
+const { QQBot } = await import("@tencent-connect/qqbot-nodejs");
 const dir = stateDirectory(cfg.stateDir),
   appId = cfg.qq.appId,
   secret = cfg.qq.appSecret;
@@ -140,6 +152,21 @@ const isExpired = (m, now = Date.now()) =>
 let gateway = "starting",
   delivering = false;
 const inbox = new Map();
+// A callback and the corresponding tool call need not share a process.
+// Keep only its verified destination and expiry, not the incoming text.
+db.exec("CREATE TABLE IF NOT EXISTS bridge_reply_routes (binding TEXT NOT NULL, receipt TEXT NOT NULL, expires INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(binding,receipt))");
+const pruneReplyRoutes = db.prepare("DELETE FROM bridge_reply_routes WHERE expires<=?");
+pruneReplyRoutes.run(Date.now());
+let nextReplyPrune = Date.now() + 5 * 60_000;
+const saveReplyRoute = db.prepare("INSERT OR REPLACE INTO bridge_reply_routes(binding,receipt,expires,data) VALUES(?,?,?,?)");
+const readReplyRoute = db.prepare("SELECT data FROM bridge_reply_routes WHERE binding=? AND receipt=? AND expires>?");
+function lookupReplyReceipt(receipt) {
+  if (typeof receipt !== "string" || !/^[a-f0-9]{36}$/.test(receipt)) return;
+  const cached = inbox.get(receipt);
+  if (cached?.delivered) return cached;
+  const row = readReplyRoute.get(bindingScope, receipt, Date.now());
+  return row ? JSON.parse(row.data) : cached;
+}
 const hash = (x) => createHash("sha256").update(x).digest("hex");
 const eq = (a, b) =>
   Buffer.byteLength(a) === Buffer.byteLength(b) &&
@@ -279,6 +306,31 @@ async function signed(s, id, value) {
     .update(id + "." + ts + ".")
     .update(raw)
     .digest("base64");
+  if (cfg.managedNetwork) {
+    // The proxy resolves the provider-owned hostname. The destination is
+    // still allowlisted and redirects cannot move the signature elsewhere.
+    const response = await fetch(parseCallback(s.u.href), {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(12_000),
+      body: raw,
+      headers: {
+        "content-type": "application/json",
+        "webhook-id": id,
+        "webhook-timestamp": ts,
+        "webhook-signature": "v1," + mac,
+        "x-mcp-subscription-id": s.id,
+      },
+    });
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body ?? []) {
+      size += chunk.byteLength;
+      if (size > 4096) throw Error("response too large");
+      chunks.push(chunk);
+    }
+    return { status: response.status, body: Buffer.concat(chunks).toString("utf8") };
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => req.destroy(Error("timeout")), 12_000);
     const req = request(
@@ -367,6 +419,11 @@ async function flush() {
         ).status;
       } catch {}
       if (status >= 200 && status < 300) {
+        if (m.event !== cloudSyncEvent) {
+          const route = { delivered: true, event: m.event, route: m.route, at: m.at, jobId: m.jobId, scheduledAt: m.scheduledAt };
+          const expires = m.event === scheduledGroupEvent ? m.scheduledAt + groupScheduleGrace : m.at + receiptAge(m.route.scope);
+          saveReplyRoute.run(bindingScope, receipt, expires, JSON.stringify(route));
+        }
         m.delivered = true;
         m.text = "";
         console.error("QQ inbound accepted by ChatGPT.");
@@ -692,6 +749,10 @@ const timer = setInterval(() => {
     nextSeenPrune = now + 86400000;
   }
   for (const [id, m] of inbox) if (isExpired(m)) inbox.delete(id);
+  if (now >= nextReplyPrune) {
+    pruneReplyRoutes.run(now);
+    nextReplyPrune = now + 5 * 60_000;
+  }
   if(cfg.groups.allowScheduledTasks)queueDueGroupJobs();
   if(cloudMode)queueCloudSync();
   void flush();
@@ -1007,7 +1068,7 @@ async function dispatch(method, q) {
         ()=>cloudJob(a)?.backend==="cloud"));
     }
     if(q.name==="notify_qq_group_scheduled"&&keys==="receipt,text"&&hasSub(scheduledGroupEvent)){
-      const m=inbox.get(a.receipt);
+      const m=lookupReplyReceipt(a.receipt);
       if(!owner||!m?.delivered||m.event!==scheduledGroupEvent||isExpired(m)||!isScheduledGroup(m.route.peer))
         return asResult({status:"unknown_or_expired_receipt"});
       const live=db.prepare("SELECT 1 FROM group_jobs WHERE binding=? AND group_id=? AND id=? AND claimed=?")
@@ -1030,7 +1091,7 @@ async function dispatch(method, q) {
       keys === "phase,receipt,text" &&
       ["progress", "final"].includes(a.phase)
     ) {
-      const route = replyRoute(inbox.get(a.receipt), "c2c", a.phase);
+      const route = replyRoute(lookupReplyReceipt(a.receipt), "c2c", a.phase);
       if (!route || route.peer !== owner)
         return asResult({ status: "unknown_or_expired_receipt" });
       if (
@@ -1053,7 +1114,7 @@ async function dispatch(method, q) {
       keys === "receipt,text" &&
       enabledNames.includes(groupEvent)
     ) {
-      const route = replyRoute(inbox.get(a.receipt), "group", "final");
+      const route = replyRoute(lookupReplyReceipt(a.receipt), "group", "final");
       if (!route) return asResult({ status: "unknown_or_expired_receipt" });
       return asResult(
         await send(
@@ -1071,7 +1132,7 @@ async function dispatch(method, q) {
       ["progress", "final"].includes(a.phase) &&
       enabledNames.includes(delegateEvent)
     ) {
-      const route = replyRoute(inbox.get(a.receipt), "delegate", a.phase);
+      const route = replyRoute(lookupReplyReceipt(a.receipt), "delegate", a.phase);
       if (!route || !isDelegate(route.peer))
         return asResult({ status: "unknown_or_expired_receipt" });
       const key = (phase) =>
@@ -1102,7 +1163,7 @@ async function dispatch(method, q) {
       ["progress", "final"].includes(a.phase) &&
       cfg.publicTasks
     ) {
-      const entry = inbox.get(a.receipt);
+      const entry = lookupReplyReceipt(a.receipt);
       const route =
         replyRoute(entry, "public_c2c", a.phase) ??
         replyRoute(entry, "public_group", a.phase) ??

@@ -14,6 +14,7 @@
     "rules": {}
   },
   "publicTasks": false,
+  "managedNetwork": false,
   "publicTaskLimits": {
     "maxPerMinute": 12,
     "maxActiveReceipts": 30

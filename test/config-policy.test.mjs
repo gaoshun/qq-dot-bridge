@@ -12,6 +12,9 @@ const g=fingerprint('group','group-a'), m=fingerprint('member','member-a','group
 test('configuration defaults to no groups; rejects unknown keys and malformed allowlists',()=>{
  assert.deepEqual(validateConfig(config).groups.rules,{});
  assert.equal(validateConfig(config).publicTasks,false);
+ assert.equal(validateConfig(config).managedNetwork,false);
+ assert.equal(validateConfig({...config,managedNetwork:true}).managedNetwork,true);
+ assert.throws(()=>validateConfig({...config,managedNetwork:'true'}));
  assert.throws(()=>validateConfig({...config,publicTasks:'true'}));
  assert.deepEqual(validateConfig(config).trustedQQ.allowlist,[]);
  assert.throws(()=>validateConfig({...config,trustedQQ:{allowlist:['123456789']}}));

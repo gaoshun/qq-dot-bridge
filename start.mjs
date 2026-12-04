@@ -91,6 +91,7 @@ try {
     CONTROL_PLANE_API_KEY: cfg.openai.apiKey,
     QQ_DOT_PAIR_CODE: randomBytes(16).toString("hex"),
   };
+  if (cfg.managedNetwork) env.NODE_USE_ENV_PROXY = "1";
   const initEnv = { ...env };
   delete initEnv.CONTROL_PLANE_API_KEY;
   delete initEnv.QQ_DOT_PAIR_CODE;
