@@ -137,6 +137,15 @@ test("cloud scheduling reconciles provision/cancel and replays only the original
   assert.equal((await b.call("qq_group_cloud_commit",state)).status,"committed");
   assert.equal((await b.call("qq_group_cloud_commit",state)).status,"already_committed");
   assert.equal((await b.call("qq_group_cloud_deliver",result)).status,"invalid_or_expired_occurrence");
+  const due=Date.parse(scheduledAt);
+  writeFileSync(clock,String(due+10*60_000));
+  const [missing]=(await b.call("qq_group_cloud_jobs")).recovery;
+  assert.deepEqual(missing,{id,token,scheduledAt,text:"推送北京天气"});
+  const sendsBeforeStaging=b.sends.length;
+  writeFileSync(clock,String(due-30_000));
+  assert.equal((await b.call("qq_group_cloud_deliver",result)).status,"queued_for_delivery");
+  assert.equal((await b.call("qq_group_cloud_deliver",{...result,text:"不应替换原结果"})).status,"queued_for_delivery");
+  assert.equal(b.sends.length,sendsBeforeStaging);
   await stop(b.proc);
   rmSync(wire,{force:true});
   writeFileSync(clock,String(start+30*60_000));
@@ -145,9 +154,9 @@ test("cloud scheduling reconciles provision/cancel and replays only the original
   assert.equal((await b.call("qq_group_cloud_deliver",{...result,token:"c".repeat(48)})).status,"job_cancelled_or_unknown");
   await wait(()=>b.events[0]); // subscribed, gateway ready, and no second due event from Mac
   assert.equal(b.events[0].name,event);
-  assert.equal((await b.call("qq_group_cloud_deliver",result)).status,"accepted_by_qq");
-  assert.equal((await b.call("qq_group_cloud_deliver",result)).status,"duplicate_suppressed");
   assert.deepEqual(await wait(()=>b.sends[0]),{path:"/v2/groups/cloud-target/messages",hasMsgId:false});
+  assert.equal((await b.call("qq_group_cloud_deliver",result)).status,"duplicate_suppressed");
+  assert.deepEqual((await b.call("qq_group_cloud_jobs")).recovery,[]);
   writeFileSync(wire,JSON.stringify(msg(group,"other-member","x!","取消定时任务 "+id)));
   await wait(()=>b.sends[1]);
   assert.equal((await b.call("qq_group_cloud_jobs")).jobs.length,0);

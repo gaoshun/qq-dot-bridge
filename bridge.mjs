@@ -115,6 +115,18 @@ for (const [name, type] of Object.entries({
 }))
   if (!columns.has(name)) db.exec("ALTER TABLE group_jobs ADD COLUMN " + name + " " + type);
 const jobScope = [bindingScope, cfg.groups.researchGroup ?? ""];
+db.exec(`CREATE TABLE IF NOT EXISTS cloud_outbox (
+  binding TEXT NOT NULL, group_id TEXT NOT NULL, id TEXT NOT NULL, due INTEGER NOT NULL,
+  body TEXT NOT NULL, retry_after INTEGER NOT NULL,
+  PRIMARY KEY(binding,group_id,id,due)
+);
+CREATE TABLE IF NOT EXISTS cloud_recovery (
+  binding TEXT NOT NULL, group_id TEXT NOT NULL, since INTEGER NOT NULL,
+  PRIMARY KEY(binding,group_id)
+)`);
+if (cloudMode)
+  db.prepare("INSERT OR IGNORE INTO cloud_recovery VALUES(?,?,?)").run(...jobScope,Date.now());
+const cloudSending = new Map();
 db.exec(
   "CREATE TABLE IF NOT EXISTS subscriptions (binding TEXT NOT NULL, event TEXT NOT NULL, id TEXT NOT NULL, url TEXT NOT NULL, secret BLOB NOT NULL, exp INTEGER NOT NULL, PRIMARY KEY(binding,event))",
 );
@@ -185,7 +197,7 @@ const tools = [
   {name:"qq_group_cloud_commit",description:"Acknowledge provisioning or cancellation for one matching QQ group job. Only use after the corresponding Dot schedule operation is confirmed.",
     inputSchema:schema({id:str(12),token:str(48),action:{enum:["created","cancelled","rejected"]},automationId:{type:"string",maxLength:64}}),
     annotations:{readOnlyHint:false,openWorldHint:true}},
-  {name:"qq_group_cloud_deliver",description:"Send one result for a verified cloud scheduled occurrence, to its original configured group only. No recipient override.",
+  {name:"qq_group_cloud_deliver",description:"Durably stage one result for a verified cloud scheduled occurrence and deliver it only to its original configured group when due. No recipient override.",
     inputSchema:schema({id:str(12),token:str(48),scheduledAt:str(24),text:str(1420)}),
     annotations:{readOnlyHint:false,openWorldHint:true}},
 
@@ -754,7 +766,7 @@ const timer = setInterval(() => {
     nextReplyPrune = now + 5 * 60_000;
   }
   if(cfg.groups.allowScheduledTasks)queueDueGroupJobs();
-  if(cloudMode)queueCloudSync();
+  if(cloudMode){ queueCloudSync(); drainCloudOutbox(); }
   void flush();
 }, 2500);
 timer.unref();
@@ -764,6 +776,55 @@ function cloudJob(a){
      typeof a.token!=="string" || !/^[a-f0-9]{48}$/.test(a.token))return;
   const j=db.prepare("SELECT * FROM group_jobs WHERE binding=? AND group_id=? AND id=?").get(...jobScope,a.id);
   if(j?.cloud_token && eq(j.cloud_token,a.token) && isScheduledGroup(j.peer))return j;
+}
+function cloudSendKey(j,due){
+  return hash(JSON.stringify([bindingScope,"scheduled-group",j.peer,j.id,due]));
+}
+function liveCloudJob(id){
+  const j=db.prepare("SELECT * FROM group_jobs WHERE binding=? AND group_id=? AND id=? AND backend='cloud'").get(...jobScope,id);
+  return j && isScheduledGroup(j.peer) ? j : undefined;
+}
+function recoveryOccurrences(now){
+  const start=db.prepare("SELECT since FROM cloud_recovery WHERE binding=? AND group_id=?").get(...jobScope)?.since ?? now;
+  const jobs=db.prepare("SELECT * FROM group_jobs WHERE binding=? AND group_id=? AND backend='cloud' AND due<=?").all(...jobScope,now);
+  const queued=db.prepare("SELECT 1 FROM cloud_outbox WHERE binding=? AND group_id=? AND id=? AND due=?");
+  const sent=db.prepare("SELECT 1 FROM sent WHERE k=?");
+  return jobs.flatMap(j=>{
+    const due=j.daily ? j.due+Math.floor((now-j.due)/cloudMaxAge)*cloudMaxAge : j.due;
+    const age=now-due;
+    if(due<start || age<10*cloudMinute || age>=cloudMaxAge || !isScheduledGroup(j.peer) ||
+       queued.get(...jobScope,j.id,due) || sent.get(cloudSendKey(j,due)))return [];
+    return [{id:j.id,token:j.cloud_token,scheduledAt:new Date(due).toISOString(),text:j.body}];
+  });
+}
+function sendStagedCloudResult(row){
+  const j=liveCloudJob(row.id);
+  const age=Date.now()-row.due;
+  const args=[...jobScope,row.id,row.due];
+  const remove=()=>db.prepare("DELETE FROM cloud_outbox WHERE binding=? AND group_id=? AND id=? AND due=?").run(...args);
+  if(!j || age>=cloudMaxAge){remove();return Promise.resolve({status:j?"invalid_or_expired_occurrence":"job_cancelled_or_unknown"});}
+  if(age<0 || gateway!=="ready")return Promise.resolve({status:"queued_for_delivery"});
+  const key=cloudSendKey(j,row.due);
+  if(cloudSending.has(key))return cloudSending.get(key);
+  const text=age>=5*cloudMinute ? "【补发 · "+formatBeijing(row.due)+" 北京时间】\n"+row.body : row.body;
+  const work=send({scope:"scheduled_group",peer:j.peer},text,key,()=>!!liveCloudJob(j.id))
+    .then(result=>{
+      if(result.status==="credential_or_network_error"){
+        db.prepare("UPDATE cloud_outbox SET retry_after=? WHERE binding=? AND group_id=? AND id=? AND due=?").run(Date.now()+cloudMinute,...args);
+        return {status:"queued_for_delivery"};
+      }
+      remove();
+      return result;
+    }).finally(()=>cloudSending.delete(key));
+  cloudSending.set(key,work);
+  return work;
+}
+function drainCloudOutbox(){
+  const now=Date.now();
+  db.prepare("DELETE FROM cloud_outbox WHERE binding=? AND group_id=? AND due<=?").run(...jobScope,now-cloudMaxAge);
+  if(gateway!=="ready")return;
+  const rows=db.prepare("SELECT id,due,body FROM cloud_outbox WHERE binding=? AND group_id=? AND due<=? AND retry_after<=? ORDER BY due LIMIT 12").all(...jobScope,now,now);
+  for(const row of rows)void sendStagedCloudResult(row).catch(()=>console.error("QQ cloud outbox delivery failed."));
 }
 function queueCloudSync(){
   const now=Date.now();
@@ -1028,7 +1089,7 @@ async function dispatch(method, q) {
     if(cloudMode && owner && q.name==="qq_group_cloud_jobs" && !keys){
       const rows=db.prepare("SELECT id,cloud_token,automation_id,backend,body,daily,due FROM group_jobs WHERE binding=? AND group_id=? AND backend IN ('pending','cancelled') ORDER BY cloud_since LIMIT 24").all(...jobScope);
       return asResult({jobs:rows.map(j=>({id:j.id,token:j.cloud_token,automationId:j.automation_id,action:j.backend==="pending"?"create":"cancel",
-        ...(j.backend==="pending"?{text:j.body,daily:!!j.daily,scheduledAt:new Date(j.due).toISOString()}:{} )}))});
+        ...(j.backend==="pending"?{text:j.body,daily:!!j.daily,scheduledAt:new Date(j.due).toISOString()}:{} )})),recovery:recoveryOccurrences(Date.now())});
     }
     if(cloudMode && owner && q.name==="qq_group_cloud_commit" && keys==="action,automationId,id,token"){
       const j=cloudJob(a);
@@ -1058,14 +1119,15 @@ async function dispatch(method, q) {
       const due=typeof a.scheduledAt==="string"?Date.parse(a.scheduledAt):NaN;
       const age=Date.now()-due;
       if(!Number.isFinite(due) || new Date(due).toISOString()!==a.scheduledAt || due<j.due ||
-          (due-j.due)%cloudMaxAge!==0 || (!j.daily && due!==j.due) || age<0 || age>=cloudMaxAge)
+          (due-j.due)%cloudMaxAge!==0 || (!j.daily && due!==j.due) || age < -2*cloudMinute || age>=cloudMaxAge)
         return asResult({status:"invalid_or_expired_occurrence"});
-      if(gateway!=="ready")return asResult({status:"temporarily_offline"});
       if(typeof a.text!=="string" || !a.text.trim() || a.text.length>1420)return asResult({status:"invalid_text"});
-      const text=age>=5*cloudMinute ? "【补发 · "+formatBeijing(due)+" 北京时间】\n"+a.text:a.text;
-      return asResult(await send({scope:"scheduled_group",peer:j.peer},text,
-        hash(JSON.stringify([bindingScope,"scheduled-group",j.peer,j.id,due])),
-        ()=>cloudJob(a)?.backend==="cloud"));
+      if(db.prepare("SELECT 1 FROM sent WHERE k=?").get(cloudSendKey(j,due)))
+        return asResult({status:"duplicate_suppressed"});
+      db.prepare("INSERT OR IGNORE INTO cloud_outbox VALUES(?,?,?,?,?,?)").run(...jobScope,j.id,due,a.text,due);
+      const row=db.prepare("SELECT id,due,body,retry_after FROM cloud_outbox WHERE binding=? AND group_id=? AND id=? AND due=?").get(...jobScope,j.id,due);
+      if(row.retry_after>Date.now())return asResult({status:"queued_for_delivery"});
+      return asResult(await sendStagedCloudResult(row));
     }
     if(q.name==="notify_qq_group_scheduled"&&keys==="receipt,text"&&hasSub(scheduledGroupEvent)){
       const m=lookupReplyReceipt(a.receipt);
@@ -1231,6 +1293,7 @@ try {
   }
 } finally {
   clearInterval(timer);
+  await Promise.allSettled(cloudSending.values());
   bot.stop();
   db.close();
 }
