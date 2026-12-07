@@ -1,0 +1,18 @@
+bridge.mjs
+  h_b219ba78af665c 118-129,200,769,780-828,1092,1122,1125-1130,1296
+docs/operations.md
+  h_b219ba78af665c 70-80
+test/group-schedule.test.mjs
+  h_b219ba78af665c 140-148,158-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9c2b01bfaa2be9815bbad8212fe77e157da08141",
+  "prompts": {},
+  "humans": {
+    "h_b219ba78af665c": {
+      "author": "gaoshun12 <gaoshun12@jd.com>"
+    }
+  }
+}
